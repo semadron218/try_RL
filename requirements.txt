@@ -1,0 +1,6 @@
+numpy
+matplotlib
+torch
+gymnasium
+stable-baselines3>=2.3
+pymavlink
