@@ -46,10 +46,12 @@ RANGES = {
 class DronePayloadEnv(VecEnv):
     """드론 num_envs대를 한꺼번에 계산합니다. 배열의 첫 번째 축이 드론 번호입니다."""
 
-    def __init__(self, num_envs=64, payload=True, seed=0):
+    def __init__(self, num_envs=64, payload=True, seed=0, use_accel=False):
         self.payload = payload
+        self.use_accel = use_accel
+        step_size = 8 if use_accel else 6
         self.rng = np.random.default_rng(seed)
-        obs_size = 2 + HISTORY * 6
+        obs_size = 2 + HISTORY * step_size
         super().__init__(
             num_envs,
             spaces.Box(-np.inf, np.inf, (obs_size,), np.float32),
@@ -66,8 +68,9 @@ class DronePayloadEnv(VecEnv):
         self.flow_bias = np.zeros((n, 2))   # 속도 센서의 치우침
         self.delay = np.zeros(n, dtype=int)  # 통신 지연 (명령 1~2개 = 0.1~0.2초)
         self.commands = np.zeros((n, 3, 2))  # 아직 도착하지 않은 명령들
-        self.history = np.zeros((n, HISTORY, 6))
+        self.history = np.zeros((n, HISTORY, step_size))
         self.command = np.zeros((n, 2))     # 지금 보내는 속도 명령
+        self.accel_avg = np.zeros((n, 2))    # 평균 가속도 저장 칸 할당
         self.last_action = np.zeros((n, 2))
         self.steps = np.zeros(n, dtype=int)
         self.episode_return = np.zeros(n)
@@ -85,7 +88,7 @@ class DronePayloadEnv(VecEnv):
         direction = np.stack([np.cos(angle), np.sin(angle)], axis=1)
         self.goal[idx] = direction * self.params["goal_distance"][idx]
         for a in (self.pos, self.vel, self.acc, self.swing, self.swing_vel,
-                  self.commands, self.command, self.history, self.last_action):
+                  self.commands, self.command, self.history, self.last_action, self.accel_avg):
             a[idx] = 0.0
         if self.payload:  # 출발할 때도 짐이 조금 흔들리고 있음
             self.swing[idx] = self.rng.normal(0, 0.03, (k, 2))
@@ -106,6 +109,10 @@ class DronePayloadEnv(VecEnv):
     def _measured_tilt(self):
         """FC가 알려주는 기울기를 가속도(m/s^2)로 나타낸 값. 오차는 약 0.2도."""
         return self.acc + self.rng.normal(0, 0.035, self.acc.shape)
+
+    def _measured_accel(self):
+        """가속도 센서"""
+        return self.accel_avg + self.rng.normal(0, 0.01, self.accel_avg.shape) # 약간의 오차를 더함
 
     def _observe(self):
         to_goal = self.goal - self.pos + self.rng.normal(0, 0.02, self.pos.shape)
@@ -129,7 +136,9 @@ class DronePayloadEnv(VecEnv):
         self.history = np.roll(self.history, -1, axis=1)
         self.history[:, -1, :2] = self._measured_velocity()
         self.history[:, -1, 2:4] = self._measured_tilt()
-        self.history[:, -1, 4:] = self.command
+        self.history[:, -1, -2:] = self.command
+        if self.use_accel:
+            self.history[:, -1, 4:6] = self._measured_accel()
 
         reward = self._reward(action)
         self.last_action = action
@@ -157,6 +166,7 @@ class DronePayloadEnv(VecEnv):
         h = DT / SUBSTEPS
         stiffness = G / p["rope"]
         pull_ratio = p["payload_mass"] / p["drone_mass"]
+        total_sum = np.zeros_like(self.vel)
         for _ in range(SUBSTEPS):
             # PX4: 속도 오차에 비례해 드론을 기울임
             wanted = p["vel_gain"] * (command - self.vel)
@@ -165,6 +175,7 @@ class DronePayloadEnv(VecEnv):
             self.acc += (wanted - self.acc) * h / p["tilt_delay"]
             # 짐이 줄을 통해 드론을 잡아당김
             total = self.acc + pull_ratio * stiffness * self.swing
+            total_sum += total
             self.vel += total * h
             self.pos += self.vel * h
             # 짐: 드론이 가속하면 반대로 밀리는 진자 (작은 각도 근사)
@@ -172,6 +183,7 @@ class DronePayloadEnv(VecEnv):
                 self.swing_vel += (-stiffness * self.swing - total
                                    - 0.1 * self.swing_vel) * h
                 self.swing += self.swing_vel * h
+        self.accel_avg = total_sum / SUBSTEPS
 
     def swing_degrees(self):
         ratio = np.linalg.norm(self.swing, axis=1) / self.params["rope"][:, 0]
