@@ -46,11 +46,14 @@ def main():
     parser.add_argument("--steps", type=int, default=None, help="학습량 (기본: 1단계 100만, 2단계 400만)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--tag", default="", help="accel")
+    parser.add_argument("--accel", action="store_true", help="가속도 입력 사용")
     args = parser.parse_args()
+    if args.accel and not args.tag:
+        args.tag = "accel"
     steps = args.steps or {1: 1_000_000, 2: 4_000_000}[args.stage]
 
     torch.set_num_threads(2)  # 작은 신경망이라 CPU 2개면 충분
-    env = DronePayloadEnv(num_envs=128, payload=args.stage == 2, seed=args.seed)
+    env = DronePayloadEnv(num_envs=128, payload=args.stage == 2, seed=args.seed, use_accel=args.accel)
     model = PPO(
         "MlpPolicy", env,
         n_steps=128, batch_size=2048, n_epochs=5,
