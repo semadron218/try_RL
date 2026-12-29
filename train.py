@@ -45,6 +45,7 @@ def main():
     parser.add_argument("--stage", type=int, choices=[1, 2], default=1)
     parser.add_argument("--steps", type=int, default=None, help="학습량 (기본: 1단계 100만, 2단계 400만)")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--tag", default="", help="accel")
     args = parser.parse_args()
     steps = args.steps or {1: 1_000_000, 2: 4_000_000}[args.stage]
 
@@ -62,7 +63,8 @@ def main():
     model.learn(steps, callback=Progress(steps))
 
     Path("models").mkdir(exist_ok=True)
-    path = f"models/stage{args.stage}.zip"
+    suffix = f"_{args.tag}" if args.tag else ""
+    path = f"models/stage{args.stage}{suffix}.zip"
     model.save(path)
     print(f"저장했습니다: {path}\n이제 python evaluate.py --stage {args.stage} 를 실행하세요.")
 
